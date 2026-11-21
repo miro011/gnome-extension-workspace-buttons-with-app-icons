@@ -56,7 +56,7 @@ export default class Renderer {
         this.topbars = new Topbars(this);
         this.workspaceButtons = new WorkspaceButtons(this);
 
-        this.gnomeGlobalEventIdsObj = {"display": [], "workspace_manager": []};
+        this.gnomeGlobalEventIdsObj = {"display": [], "workspace_manager": [], "window_manager": []};
         this.gnomeMainEventIdsObj = {"layoutManager": []};
         
         this._initial_population();
@@ -344,7 +344,28 @@ export default class Renderer {
 
             //this._debug_log_structures();
         }));
-        
+
+        this.gnomeGlobalEventIdsObj["window_manager"].push(global.window_manager.connect("minimize", (wm, actor) => {
+            log("minimize");
+            let windowObj = actor.get_meta_window();
+            let windowId = windowObj.get_id();
+            let monitorIndex = windowObj.get_monitor();
+            let wsIndex = windowObj.get_workspace().index();
+            if (this.wssOnlyOnPrimary && monitorIndex !== this.mainMonitorIndex) {
+                wsIndex = 0;
+            }
+            // ABCD > minimize A > BCDA > minimize B > CDBA (window switcher seperates minimized and most recent minimized go to the front of the minimized windows)
+            let windowsPerMonitorArr = this._get_ws_windows_by_monitor(wsIndex);
+            let firstMinimizedWindowId = windowsPerMonitorArr[monitorIndex]?.find(windowObj => windowObj.minimized && windowObj.get_id() !== windowId)?.get_id();
+
+            let oldWindowIndex = this.winIdsContRepr[monitorIndex][wsIndex].indexOf(windowId);
+            this.winIdsContRepr[monitorIndex][wsIndex].splice(oldWindowIndex, 1);
+
+            let newWindowIndex = (firstMinimizedWindowId === undefined) ? this.winIdsContRepr[monitorIndex][wsIndex].length : this.winIdsContRepr[monitorIndex][wsIndex].indexOf(firstMinimizedWindowId);
+
+            this.winIdsContRepr[monitorIndex][wsIndex].splice(newWindowIndex, 0, windowId);
+            this.workspaceButtons.move_window_icon(monitorIndex, wsIndex, oldWindowIndex, monitorIndex, wsIndex, newWindowIndex);
+        }));
 
         // Here, we're only concenred about focus changes of EXISTING windows on the SAME MONITOR AND WORKSPACE
         this.gnomeGlobalEventIdsObj["display"].push(global.display.connect("notify::focus-window", () => {
