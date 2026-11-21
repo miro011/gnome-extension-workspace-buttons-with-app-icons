@@ -19,6 +19,9 @@ export default class Renderer {
 
     async _init() {
         //log("renderer => _init");
+
+        this.delayFuncPromises = new Map();
+
         this._toggle_getWindowList_current_monitor_override(1);
         this.extensionInst.extSettings.add_event_id(this.extensionInst.extSettings.realTimeObj.connect('changed::window-switcher-popup-show-windows-from-all-monitors', () => {
             this._toggle_getWindowList_current_monitor_override(1);
@@ -40,7 +43,7 @@ export default class Renderer {
                 success = true;
                 break;
             } catch(err) {
-                await globals.delay(500);
+                await this.delay(500);
                 continue;
             }
         }
@@ -68,6 +71,13 @@ export default class Renderer {
 
     destroy(full=true, restorePrimaryMonitor=true) {
         //log(`renderer => destroy(${full}, ${restorePrimaryMonitor})`);
+
+        for (let [timerId, resolve] of this.delayFuncPromises) {
+            clearTimeout(timerId);
+            resolve();
+        }
+        this.delayFuncPromises.clear();
+
         this.topbars.destroy();
         this.topbars = null;
         this.workspaceButtons.destroy();
@@ -79,6 +89,7 @@ export default class Renderer {
         if (full===true) {
             this._toggle_getWindowList_current_monitor_override(0);
             this.extensionInst = null;
+            this.delayFuncPromises = null;
         }
 
         for (let component in this.gnomeMainEventIdsObj) {
@@ -177,14 +188,14 @@ export default class Renderer {
 
         id = this.extensionInst.mutterSettings.realTimeObj.connect('changed::workspaces-only-on-primary', async () => {
             this.destroy(false);
-            await globals.delay(1000);
+            await this.delay(1000);
             this._init();
         });
         this.extensionInst.mutterSettings.add_event_id(id);
 
         id = this.extensionInst.mutterSettings.realTimeObj.connect('changed::dynamic-workspaces', async () => {
             this.destroy(false);
-            await globals.delay(1000);
+            await this.delay(1000);
             this._init();
         });
         this.extensionInst.mutterSettings.add_event_id(id);
@@ -194,7 +205,7 @@ export default class Renderer {
         this.gnomeMainEventIdsObj["layoutManager"].push(Main.layoutManager.connect('monitors-changed', async () => {
             //log("monitors-changed");
             this.destroy(false, false); // don't wanna change back to the old (saved) primary. When monitors are changed the primary monitor (if changed) is reassigned on its own
-            await globals.delay(1000);
+            await this.delay(1000);
             this._init();
         }));
 
@@ -283,23 +294,20 @@ export default class Renderer {
                     break;
                 }
                 catch(err) {
-                    await globals.delay(50);
+                    await this.delay(50);
                     continue;
                 }
             }
             if (!success) {
                 this.destroy(false, false);
                 this._init();
+                return;
             }
 
-            for (let windowObj of global.display.get_tab_list(Meta.TabList.NORMAL, global.workspace_manager.get_workspace_by_index(newWindowWsIndex))) {
-                if (windowObj.get_id() === newWindowId) {
-                    if (this.wssOnlyOnPrimary && newWindowMonitorIndex !== this.mainMonitorIndex) newWindowWsIndex = 0;
-                    this.winIdsContRepr[newWindowMonitorIndex][newWindowWsIndex].unshift(newWindowId);
-                    this.workspaceButtons.add_window_icon("l", newWindowObj, newWindowMonitorIndex, newWindowWsIndex);
-                    break;
-                }
-            }
+            if (this.wssOnlyOnPrimary && newWindowMonitorIndex !== this.mainMonitorIndex) newWindowWsIndex = 0;
+            this.winIdsContRepr[newWindowMonitorIndex][newWindowWsIndex].unshift(newWindowId);
+            this.workspaceButtons.add_window_icon("l", newWindowObj, newWindowMonitorIndex, newWindowWsIndex);
+
             //this._debug_log_structures();
         }));
 
@@ -498,5 +506,16 @@ export default class Renderer {
         //log(this.winIdsContRepr);
         //log("workspaceButtons.debug_get_container_representation_array()");
         log(this.workspaceButtons.debug_get_container_representation_array());
+    }
+
+    delay(durationMs) {
+        return new Promise(resolve => {
+            let timerId = setTimeout(() => {
+                this.delayFuncPromises.delete(timerId);
+                resolve();
+            }, durationMs);
+
+            this.delayFuncPromises.set(timerId, resolve);
+        });
     }
 }
