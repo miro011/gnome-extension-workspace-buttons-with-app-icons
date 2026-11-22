@@ -304,9 +304,14 @@ export default class Renderer {
                 return;
             }
 
-            if (this.wssOnlyOnPrimary && newWindowMonitorIndex !== this.mainMonitorIndex) newWindowWsIndex = 0;
-            this.winIdsContRepr[newWindowMonitorIndex][newWindowWsIndex].unshift(newWindowId);
-            this.workspaceButtons.add_window_icon("l", newWindowObj, newWindowMonitorIndex, newWindowWsIndex);
+            for (let windowObj of global.display.get_tab_list(Meta.TabList.NORMAL, global.workspace_manager.get_workspace_by_index(newWindowWsIndex))) {
+                if (windowObj.get_id() === newWindowId) {
+                    if (this.wssOnlyOnPrimary && newWindowMonitorIndex !== this.mainMonitorIndex) newWindowWsIndex = 0;
+                    this.winIdsContRepr[newWindowMonitorIndex][newWindowWsIndex].unshift(newWindowId);
+                    this.workspaceButtons.add_window_icon("l", newWindowObj, newWindowMonitorIndex, newWindowWsIndex);
+                    break;
+                }
+            }
 
             //this._debug_log_structures();
         }));
