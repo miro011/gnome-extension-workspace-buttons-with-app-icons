@@ -354,7 +354,7 @@ export default class Renderer {
         }));
 
         this.gnomeGlobalEventIdsObj["window_manager"].push(global.window_manager.connect("minimize", (wm, actor) => {
-            log("minimize");
+            //log("minimize");
             let windowObj = actor.get_meta_window();
             let windowId = windowObj.get_id();
             let monitorIndex = windowObj.get_monitor();
@@ -502,9 +502,9 @@ export default class Renderer {
     }
 
     _debug_log_structures() {
-        //log("winIdsContRepr");
-        //log(this.winIdsContRepr);
-        //log("workspaceButtons.debug_get_container_representation_array()");
+        log("winIdsContRepr");
+        log(this.winIdsContRepr);
+        log("workspaceButtons.debug_get_container_representation_array()");
         log(this.workspaceButtons.debug_get_container_representation_array());
     }
 
