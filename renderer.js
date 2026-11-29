@@ -211,19 +211,16 @@ export default class Renderer {
 
         this.gnomeGlobalEventIdsObj["workspace_manager"].push(global.workspace_manager.connect("active-workspace-changed", () => {
             //log("active-workspace-changed");
-            //this._debug_log_structures();
             if (this.wssOnlyOnPrimary) {
                 // fixes a bug where when workspaces is only on primary and workspace is switched while the non-primary monitor is focused, the workspace switched to has the window from the pvevious workspace (on the main monitor)
                 // this happens exactly because when the other monitor is focused this extension overwrites Main.layoutManager.primaryMonitor - so we just need to restore it
                 Main.layoutManager.primaryMonitor = Main.layoutManager.monitors[this.mainMonitorIndex];
             }
             this.workspaceButtons.update_active_workspace();
-            //this._debug_log_structures();
         }));
 
         this.gnomeGlobalEventIdsObj["workspace_manager"].push(global.workspace_manager.connect("workspace-added", (wm, wsIndex) => {
             //log("ws added");
-            //this._debug_log_structures();
             // if workspaces is only on primary, it can only be added to the main monitor, otherwise, all monitors
             if (this.wssOnlyOnPrimary) {
                 this.winIdsContRepr[this.mainMonitorIndex].splice(wsIndex, 0, []);
@@ -236,12 +233,10 @@ export default class Renderer {
                 }
             }
             this._add_window_added_event_to_workspace(wsIndex);
-            //this._debug_log_structures();
         }));
 
         this.gnomeGlobalEventIdsObj["workspace_manager"].push(global.workspace_manager.connect("workspace-removed", (wm, wsIndex) => {
             //log("ws removed");
-            //this._debug_log_structures();
             if (this.wssOnlyOnPrimary) {
                 this.winIdsContRepr[this.mainMonitorIndex].splice(wsIndex, 1);
                 this.workspaceButtons.rm_ws_btn(this.mainMonitorIndex, wsIndex);
@@ -253,67 +248,49 @@ export default class Renderer {
                 }
             }
             this.workspaceButtons.update_active_workspace();
-            //this._debug_log_structures();
         }));
         
         this.gnomeGlobalEventIdsObj["workspace_manager"].push(global.workspace_manager.connect("workspaces-reordered", () => {
             //log("workspaces-reordered");
-            //this._debug_log_structures();
             this.destroy(false, false);
             this._init();
-            //this._debug_log_structures();
         }));
 
-        this.gnomeGlobalEventIdsObj["display"].push(global.display.connect('window-created', async (display, newWindowObj) => {
-            //log("window-created");
-            //this._debug_log_structures();
-            let newWindowId, newWindowMonitorIndex, newWindowWsIndex;
-            let success = false;
-            for (let msWait=0; msWait<10000; msWait+=50) {
-                // Check if destroy() was called while waiting
-                if (!this.winIdsContRepr) return;
+        this.gnomeGlobalEventIdsObj["display"].push(global.display.connect('window-created', (display, newWindowObj) => {
+            log("window-created");
 
-                try {
-                    newWindowId = newWindowObj.get_id();
-                    newWindowMonitorIndex = newWindowObj.get_monitor();
-                    newWindowWsIndex = newWindowObj.get_workspace().index();
+            let shownId = 0;
+            let unmanagedId = 0;
 
-                    if (newWindowId === undefined || newWindowMonitorIndex === undefined || newWindowWsIndex === undefined) {
-                        throw new Error("Window properties not ready");
-                    }
-                    if (newWindowMonitorIndex < 0) {
-                        return; // window was rapidly closed before this loop could fullfil
-                    }
-
-                    let appObj = Shell.WindowTracker.get_default().get_window_app(newWindowObj); // test icon
-                    if (!appObj || !appObj.get_app_info() || (appObj.get_id && appObj.get_id().includes('fallback'))) {
-                        throw new Error("Window icon/app not ready");
-                    }
-
-                    success = true;
-                    break;
+            let cleanup_func = () => {
+                if (shownId) {
+                    newWindowObj.disconnect(shownId);
+                    shownId = 0;
                 }
-                catch(err) {
-                    await this.delay(50);
-                    continue;
+                if (unmanagedId) {
+                    newWindowObj.disconnect(unmanagedId);
+                    unmanagedId = 0;
                 }
-            }
-            if (!success) {
-                this.destroy(false, false);
-                this._init();
-                return;
-            }
+            };
 
-            for (let windowObj of global.display.get_tab_list(Meta.TabList.NORMAL, global.workspace_manager.get_workspace_by_index(newWindowWsIndex))) {
-                if (windowObj.get_id() === newWindowId) {
-                    if (this.wssOnlyOnPrimary && newWindowMonitorIndex !== this.mainMonitorIndex) newWindowWsIndex = 0;
-                    this.winIdsContRepr[newWindowMonitorIndex][newWindowWsIndex].unshift(newWindowId);
-                    this.workspaceButtons.add_window_icon("l", newWindowObj, newWindowMonitorIndex, newWindowWsIndex);
-                    break;
+            unmanagedId = newWindowObj.connect('unmanaged', cleanup_func);
+
+            shownId = newWindowObj.connect('shown', () => {
+                log("SHOWN");
+                cleanup_func();
+                let newWindowId = newWindowObj.get_id();
+                let newWindowMonitorIndex = newWindowObj.get_monitor();
+                let newWindowWsIndex = newWindowObj.get_workspace().index();
+
+                for (let windowObj of global.display.get_tab_list(Meta.TabList.NORMAL, global.workspace_manager.get_workspace_by_index(newWindowWsIndex))) {
+                    if (windowObj.get_id() === newWindowId) {
+                        if (this.wssOnlyOnPrimary && newWindowMonitorIndex !== this.mainMonitorIndex) newWindowWsIndex = 0;
+                        this.winIdsContRepr[newWindowMonitorIndex][newWindowWsIndex].unshift(newWindowId);
+                        this.workspaceButtons.add_window_icon("l", newWindowObj, newWindowMonitorIndex, newWindowWsIndex);
+                        break;
+                    }
                 }
-            }
-
-            //this._debug_log_structures();
+            });
         }));
 
         // a window leaves a monitor if it's a/ closed or b/ moved to another monitor
@@ -322,7 +299,6 @@ export default class Renderer {
         this.gnomeGlobalEventIdsObj["display"].push(global.display.connect('window-left-monitor', (display, oldMonitorIndex, windowObj) => {
             // don't want to check normal here in case a not normal window posing as normal (beore window object fully loading on wayland under xwayland)
             //log("window left monitor");
-            //this._debug_log_structures();
 
             let winIdsMeta = this._get_winIdsMeta();
             
@@ -354,8 +330,6 @@ export default class Renderer {
                 this.winIdsContRepr[oldMonitorIndex][oldWsIndex].splice(oldWindowIndex, 1);
                 this.winIdsContRepr[newMonitorIndex][newWsIndex].unshift(windowId);
             }
-
-            //this._debug_log_structures();
         }));
 
         this.gnomeGlobalEventIdsObj["window_manager"].push(global.window_manager.connect("minimize", (wm, actor) => {
@@ -456,7 +430,6 @@ export default class Renderer {
 
         workspaceObject._windowAddedEventId = workspaceObject.connect('window-added', (workspaceObj, windowObj) => {
             //log("window added to workspace");
-            //this._debug_log_structures();
 
             let windowId = windowObj.get_id();
             let winIdsMeta = this._get_winIdsMeta();
@@ -479,8 +452,6 @@ export default class Renderer {
             this.workspaceButtons.move_window_icon(oldMonitorIndex, oldWsIndex, oldWindowIndex, newMonitorIndex, newWsIndex, 0);
             this.winIdsContRepr[oldMonitorIndex][oldWsIndex].splice(oldWindowIndex, 1);
             this.winIdsContRepr[newMonitorIndex][newWsIndex].unshift(windowId);
-
-            //this._debug_log_structures();
         });
     }
 
