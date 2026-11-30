@@ -257,7 +257,7 @@ export default class Renderer {
         }));
 
         this.gnomeGlobalEventIdsObj["display"].push(global.display.connect('window-created', (display, newWindowObj) => {
-            log("window-created");
+            //log("window-created");
 
             let shownId = 0;
             let unmanagedId = 0;
@@ -276,7 +276,7 @@ export default class Renderer {
             unmanagedId = newWindowObj.connect('unmanaged', cleanup_func);
 
             shownId = newWindowObj.connect('shown', () => {
-                log("SHOWN");
+                //log("SHOWN");
                 cleanup_func();
                 let newWindowId = newWindowObj.get_id();
                 let newWindowMonitorIndex = newWindowObj.get_monitor();
