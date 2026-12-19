@@ -17,6 +17,10 @@ export default class Renderer {
 
     _init() {
         //log("renderer => _init");
+        this.gnomeGlobalEventIdsObj = {"display": [], "workspace_manager": []};
+        this.gnomeMainEventIdsObj = {"layoutManager": []};
+        this.glibTimeoutIdsSet = new Set();
+
         this._toggle_getWindowList_current_monitor_override(1);
         this.extensionInst.extSettings.add_event_id(this.extensionInst.extSettings.realTimeObj.connect('changed::window-switcher-popup-show-windows-from-all-monitors', () => {
             this._toggle_getWindowList_current_monitor_override(1);
@@ -26,16 +30,21 @@ export default class Renderer {
         
         this.numMonitors = global.display.get_n_monitors();
         this.wssOnlyOnPrimary = this.extensionInst.mutterSettings.get("workspaces-only-on-primary");
+
+        if (!Main.layoutManager.primaryMonitor) {
+            this.gnomeMainEventIdsObj["layoutManager"].push(Main.layoutManager.connect('monitors-changed', () => {
+                this.destroy(false, false);
+                this._init();
+            }));
+            return;
+        }
+
         this.mainMonitorIndex = Main.layoutManager.primaryMonitor.index;
         //log(`numMonitors=${this.numMonitors}\nwssOnlyOnPrimary=${this.wssOnlyOnPrimary}\nmainMonitorIndex=${this.mainMonitorIndex}`);
 
         this.topbars = new Topbars(this);
         this.workspaceButtons = new WorkspaceButtons(this);
 
-        this.gnomeGlobalEventIdsObj = {"display": [], "workspace_manager": []};
-        this.gnomeMainEventIdsObj = {"layoutManager": []};
-        this.glibTimeoutIdsSet = new Set();
-        
         this._initial_population();
         this._enable_settings_events();
         this._enable_gnome_events();
@@ -45,43 +54,49 @@ export default class Renderer {
 
     destroy(full=true, restorePrimaryMonitor=true) {
         //log(`renderer => destroy(${full}, ${restorePrimaryMonitor})`);
-        this.topbars.destroy();
+        this.topbars?.destroy();
         this.topbars = null;
-        this.workspaceButtons.destroy();
+        this.workspaceButtons?.destroy();
         this.workspaceButtons = null;
 
-        this.extensionInst.extSettings.reset_events();
-        this.extensionInst.mutterSettings.reset_events();
+        this.extensionInst?.extSettings.reset_events();
+        this.extensionInst?.mutterSettings.reset_events();
 
         if (full===true) {
             this._toggle_getWindowList_current_monitor_override(0);
             this.extensionInst = null;
         }
 
-        for (let component in this.gnomeMainEventIdsObj) {
-            let componentObj = Main[component];
-            let eventIdsArr = this.gnomeMainEventIdsObj[component];
-            for (let eventId of eventIdsArr) {
-                componentObj.disconnect(eventId);
+        if (this.gnomeMainEventIdsObj) {
+            for (let component in this.gnomeMainEventIdsObj) {
+                let componentObj = Main[component];
+                let eventIdsArr = this.gnomeMainEventIdsObj[component];
+                for (let eventId of eventIdsArr) {
+                    componentObj.disconnect(eventId);
+                }
             }
+            this.gnomeMainEventIdsObj = null;
         }
-        this.gnomeMainEventIdsObj = null;
 
-        for (let component in this.gnomeGlobalEventIdsObj) {
-            let componentObj = global[component];
-            let eventIdsArr = this.gnomeGlobalEventIdsObj[component];
-            for (let eventId of eventIdsArr) {
-                componentObj.disconnect(eventId);
+        if (this.gnomeGlobalEventIdsObj) {
+            for (let component in this.gnomeGlobalEventIdsObj) {
+                let componentObj = global[component];
+                let eventIdsArr = this.gnomeGlobalEventIdsObj[component];
+                for (let eventId of eventIdsArr) {
+                    componentObj.disconnect(eventId);
+                }
             }
+            this.gnomeGlobalEventIdsObj = null;
         }
-        this.gnomeGlobalEventIdsObj = null;
 
-        for (let timeoutId of this.glibTimeoutIdsSet) {
-            GLib.Source.remove(timeoutId);
+        if (this.glibTimeoutIdsSet) {
+            for (let timeoutId of this.glibTimeoutIdsSet) {
+                GLib.Source.remove(timeoutId);
+            }
+            this.glibTimeoutIdsSet.clear();
+            this.glibTimeoutIdsSet = null;
         }
-        this.glibTimeoutIdsSet.clear();
-        this.glibTimeoutIdsSet = null;
-        
+
         // for the workspaces that remain, we wanna clean up the window added event
         for (let wsIndex=0; wsIndex<global.workspace_manager.get_n_workspaces(); wsIndex++) {
             let wsObj = global.workspace_manager.get_workspace_by_index(wsIndex);
@@ -95,7 +110,7 @@ export default class Renderer {
         this.winIdsContRepr = null;
         this.numMonitors = null;
         this.wssOnlyOnPrimary = null;
-        if (restorePrimaryMonitor) {
+        if (restorePrimaryMonitor && this.mainMonitorIndex !== null) {
             Main.layoutManager.primaryMonitor = Main.layoutManager.monitors[this.mainMonitorIndex];
         }
         this.mainMonitorIndex = null;
