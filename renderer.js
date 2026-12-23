@@ -21,6 +21,8 @@ export default class Renderer {
         //log("renderer => _init");
 
         this.delayFuncPromises = new Map();
+        this.gnomeGlobalEventIdsObj = {"display": [], "workspace_manager": [], "window_manager": []};
+        this.gnomeMainEventIdsObj = {"layoutManager": []};
 
         this._toggle_getWindowList_current_monitor_override(1);
         this.extensionInst.extSettings.add_event_id(this.extensionInst.extSettings.realTimeObj.connect('changed::window-switcher-popup-show-windows-from-all-monitors', () => {
@@ -49,6 +51,7 @@ export default class Renderer {
         }
         if (!success) {
             this._toggle_getWindowList_current_monitor_override(0);
+            this._rebuild_on_monitors_changed();
             this.winIdsContRepr = null;
             this.numMonitors = null;
             this.wssOnlyOnPrimary = null;
@@ -58,10 +61,6 @@ export default class Renderer {
         
         this.topbars = new Topbars(this);
         this.workspaceButtons = new WorkspaceButtons(this);
-
-        this.gnomeGlobalEventIdsObj = {"display": [], "workspace_manager": [], "window_manager": []};
-        this.gnomeMainEventIdsObj = {"layoutManager": []};
-        
         this._initial_population();
         this._enable_settings_events();
         this._enable_gnome_events();
@@ -78,13 +77,13 @@ export default class Renderer {
         }
         this.delayFuncPromises.clear();
 
-        this.topbars.destroy();
+        this.topbars?.destroy();
         this.topbars = null;
-        this.workspaceButtons.destroy();
+        this.workspaceButtons?.destroy();
         this.workspaceButtons = null;
 
-        this.extensionInst.extSettings.reset_events();
-        this.extensionInst.mutterSettings.reset_events();
+        this.extensionInst?.extSettings?.reset_events();
+        this.extensionInst?.mutterSettings?.reset_events();
 
         if (full===true) {
             this._toggle_getWindowList_current_monitor_override(0);
@@ -123,7 +122,7 @@ export default class Renderer {
         this.winIdsContRepr = null;
         this.numMonitors = null;
         this.wssOnlyOnPrimary = null;
-        if (restorePrimaryMonitor) {
+        if (restorePrimaryMonitor && this.mainMonitorIndex != null) {
             Main.layoutManager.primaryMonitor = Main.layoutManager.monitors[this.mainMonitorIndex];
         }
         this.mainMonitorIndex = null;
@@ -142,6 +141,15 @@ export default class Renderer {
         else {
             AltTab.WindowSwitcherPopup.prototype._getWindowList = this.extensionInst.originalGetWindowListFunc;
         }
+    }
+
+    _rebuild_on_monitors_changed() {
+        this.gnomeMainEventIdsObj["layoutManager"].push(Main.layoutManager.connect('monitors-changed', async () => {
+            //log("monitors-changed");
+            this.destroy(false, false); // don't wanna change back to the old (saved) primary. When monitors are changed the primary monitor (if changed) is reassigned on its own
+            await this.delay(1000);
+            this._init();
+        }));
     }
 
     //////////////////////////////////////
@@ -202,12 +210,7 @@ export default class Renderer {
     }
 
     _enable_gnome_events() {
-        this.gnomeMainEventIdsObj["layoutManager"].push(Main.layoutManager.connect('monitors-changed', async () => {
-            //log("monitors-changed");
-            this.destroy(false, false); // don't wanna change back to the old (saved) primary. When monitors are changed the primary monitor (if changed) is reassigned on its own
-            await this.delay(1000);
-            this._init();
-        }));
+        this._rebuild_on_monitors_changed();
 
         this.gnomeGlobalEventIdsObj["workspace_manager"].push(global.workspace_manager.connect("active-workspace-changed", () => {
             //log("active-workspace-changed");
