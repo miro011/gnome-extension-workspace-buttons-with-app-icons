@@ -34,11 +34,6 @@ export default class WorkspaceButtons {
     //////////////////////////////////////
     // CONTAINER
 
-    _redraw() {
-        for (let containerElem of this.containersArr) {
-            containerElem.queue_redraw();
-        }
-    }
     
     add_container() {
         let containerElem = new St.BoxLayout({style_class: "wsb-container-wrapper", reactive: true, track_hover: true});
@@ -56,8 +51,6 @@ export default class WorkspaceButtons {
             else if (scrollDirection === Clutter.ScrollDirection.DOWN && activeWsIndex < global.workspace_manager.get_n_workspaces() - 1)
                 global.workspace_manager.get_workspace_by_index(activeWsIndex + 1).activate(global.get_current_time());
         });
-
-        this._redraw();
 
         return containerElem;
     }
@@ -141,8 +134,6 @@ export default class WorkspaceButtons {
             }
         });
 
-        this._redraw();
-
         return btnWrapperElem;
     }
 
@@ -150,7 +141,6 @@ export default class WorkspaceButtons {
         let containerElem = this.containersArr[monitorIndex];
         containerElem.remove_child(containerElem.get_children()[wsIndex]);
         this._update_ws_numbers(monitorIndex);
-        this._redraw();
     }
 
     swap_ws_btns(monitorIndex, wsIndex1, wsIndex2) {
@@ -169,7 +159,6 @@ export default class WorkspaceButtons {
 
         this._update_ws_numbers(monitorIndex);
         this.update_active_workspace();
-        this._redraw();
     }
 
     //////////////////////////////////////
@@ -180,7 +169,6 @@ export default class WorkspaceButtons {
         let iconsWrapper = this.containersArr[monitorIndex].get_children()[wsIndex].get_children()[1];
         if (loc == "l") iconsWrapper.insert_child_at_index(windowIconWrapperElem, 0);
         else if (loc == "r") iconsWrapper.add_child(windowIconWrapperElem);
-        this._redraw();
     }
 
     move_window_icon(oldMonitorIndex, oldWsIndex, oldWindowIndex, newMonitorIndex, newWsIndex, newWindowIndex) {
@@ -189,14 +177,12 @@ export default class WorkspaceButtons {
         oldParent.remove_child(elemToMove);
         let newParent = this.containersArr[newMonitorIndex].get_children()[newWsIndex].get_children()[1];
         newParent.insert_child_at_index(elemToMove, newWindowIndex);
-        this._redraw();
     }
 
     remove_window_icon(monitorIndex, wsIndex, windowIndex) {
         let iconsWrapper = this.containersArr[monitorIndex].get_children()[wsIndex].get_children()[1];
         let elemToRemove = iconsWrapper.get_children()[windowIndex];
         iconsWrapper.remove_child(elemToRemove);
-        this._redraw();
     }
 
     _get_new_window_icon(windowObj) {
@@ -232,8 +218,6 @@ export default class WorkspaceButtons {
                 }
             }
         }
-
-        this._redraw();
     }
 
     //////////////////////////////////////

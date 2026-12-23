@@ -256,27 +256,30 @@ export default class Renderer {
             this._init();
         }));
 
+
         this.gnomeGlobalEventIdsObj["display"].push(global.display.connect('window-created', (display, newWindowObj) => {
             //log("window-created");
 
-            let shownId = 0;
-            let unmanagedId = 0;
+            let actor = newWindowObj.get_compositor_private();
+            if (!actor) return;
+            let actorFirstFrameEventId;
+            let unmanagedEventId;
 
             let cleanup_func = () => {
-                if (shownId) {
-                    newWindowObj.disconnect(shownId);
-                    shownId = 0;
+                if (actorFirstFrameEventId) {
+                    actor.disconnect(actorFirstFrameEventId);
+                    actorFirstFrameEventId = undefined;
                 }
-                if (unmanagedId) {
-                    newWindowObj.disconnect(unmanagedId);
-                    unmanagedId = 0;
+                if (unmanagedEventId) {
+                    newWindowObj.disconnect(unmanagedEventId);
+                    unmanagedEventId = undefined;
                 }
             };
 
-            unmanagedId = newWindowObj.connect('unmanaged', cleanup_func);
+            unmanagedEventId = newWindowObj.connect('unmanaged', cleanup_func);
 
-            shownId = newWindowObj.connect('shown', () => {
-                //log("SHOWN");
+            actorFirstFrameEventId = actor.connect('first-frame', () => {
+                //log("window-created - first-frame");
                 cleanup_func();
                 let newWindowId = newWindowObj.get_id();
                 let newWindowMonitorIndex = newWindowObj.get_monitor();
