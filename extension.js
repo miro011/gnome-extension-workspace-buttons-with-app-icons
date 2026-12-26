@@ -36,8 +36,7 @@ const extensionSettingsInfoObj = {
     "wsb-container-scroll-to-switch-workspace": "b",
     "wsb-middle-click-ignores-clicked-workspace": "b",
     "wsb-right-click-ignores-clicked-workspace": "b",
-    "wsb-left-click-activates-unfocused-app": "b",
-    "window-switcher-popup-show-windows-from-all-monitors": "b"
+    "wsb-left-click-activates-unfocused-app": "b"
 };
 const mutterSettingsInfoObj = {
     "workspaces-only-on-primary": "b",
@@ -51,11 +50,16 @@ export default class WorkspaceIndicatorExtension extends Extension {
         Main.panel.statusArea['activities']?.hide();
 
         this.originalGetWindowListFunc = AltTab.WindowSwitcherPopup.prototype._getWindowList; // Override _getWindowList to only get windows from current monitor
+        let originalGetWindowListFunc = AltTab.WindowSwitcherPopup.prototype._getWindowList; // needed so the overridden function below recognizes this variable
+        AltTab.WindowSwitcherPopup.prototype._getWindowList = function() {
+            const monitor = global.display.get_current_monitor();
+            const windows = originalGetWindowListFunc.call(this).filter(w => w.get_monitor() === monitor);
+            //log("Filtered windows:", windows.map(w => w.get_title()));
+            return windows;
+        };
 
         this.extSettings = new Settings(this.getSettings(), extensionSettingsInfoObj, this);
         this.mutterSettings = new Settings(new Gio.Settings({ schema: 'org.gnome.mutter' }), mutterSettingsInfoObj);
-
-        
 
         this.renderer = new Renderer(this);
     }
@@ -71,7 +75,7 @@ export default class WorkspaceIndicatorExtension extends Extension {
         this.mutterSettings = null;
 
         Main.panel.statusArea['activities']?.show();
-
+        AltTab.WindowSwitcherPopup.prototype._getWindowList = this.originalGetWindowListFunc;
         this.originalGetWindowListFunc = null;
     }
 }

@@ -2,8 +2,6 @@
 
 import Meta from "gi://Meta";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
-import * as AltTab from "resource:///org/gnome/shell/ui/altTab.js";
-import Shell from "gi://Shell";
 import WorkspaceButtons from "./workspace-buttons.js";
 import Topbars from "./topbars.js";
 import * as globals from "./globals.js";
@@ -11,136 +9,97 @@ import * as globals from "./globals.js";
 export default class Renderer {
     constructor(extensionInst) {
         this.extensionInst = extensionInst;
-        this._init().catch(err => {
-            console.error(`[Workspace Buttons] Renderer async _init failed: ${err}`);
-            console.error(err.stack);
-        });
+        this._init();
     }
 
-    async _init() {
+    _init() {
         //log("renderer => _init");
 
         this.delayFuncPromises = new Map();
+        this.gnomeEventIdsObj = {
+            "global": {"component": global, "props": {"display": [], "workspace_manager": [], "window_manager": []}},
+            "main": {"component": Main, "props": {"layoutManager": []}}
+        };
 
-        this._toggle_getWindowList_current_monitor_override(1);
-        this.extensionInst.extSettings.add_event_id(this.extensionInst.extSettings.realTimeObj.connect('changed::window-switcher-popup-show-windows-from-all-monitors', () => {
-            this._toggle_getWindowList_current_monitor_override(1);
-        }));
-
-        this.winIdsContRepr = []; // [m0[ws0[winId, winId], ws1[winId]], m1[...]....] - same structure as the ws buttons container
-        
-        // when testing mainMonitorIndex fails to initialize (dbus-run-session -- gnome-shell --devkit --wayland), so the solution is try over and over till present
-        this.numMonitors = null;
-        this.wssOnlyOnPrimary = null;
-        this.mainMonitorIndex = null;
-        let success = false;
-        for (let msWait=0; msWait<10000; msWait+=500) {
-            try {
-                this.numMonitors = global.display.get_n_monitors();
-                this.wssOnlyOnPrimary = this.extensionInst.mutterSettings.get("workspaces-only-on-primary");
-                this.mainMonitorIndex = Main.layoutManager.primaryMonitor.index;
-                //log(`numMonitors=${this.numMonitors}\nwssOnlyOnPrimary=${this.wssOnlyOnPrimary}\nmainMonitorIndex=${this.mainMonitorIndex}`);
-                success = true;
-                break;
-            } catch(err) {
-                await this.delay(500);
-                continue;
-            }
-        }
-        if (!success) {
-            this._toggle_getWindowList_current_monitor_override(0);
-            this.winIdsContRepr = null;
-            this.numMonitors = null;
-            this.wssOnlyOnPrimary = null;
-            this.mainMonitorIndex = null;
+        this.numMonitors = global.display.get_n_monitors();
+        if (this.numMonitors === 0) {
+            // wait till a monitor is added to fully initialize
+            this._enable_gnome_monitor_events();
             return;
         }
+        this.wssOnlyOnPrimary = this.extensionInst.mutterSettings.get("workspaces-only-on-primary");
+        this.mainMonitorIndex = Main.layoutManager.primaryMonitor.index;
+
+        this.winContRepr = []; // [m0[ws0[winObj, winObj], ws1[winObj]], m1[...]....] - same structure as the ws buttons container
+        this.winIdsMeta = {};
         
         this.topbars = new Topbars(this);
         this.workspaceButtons = new WorkspaceButtons(this);
 
-        this.gnomeGlobalEventIdsObj = {"display": [], "workspace_manager": [], "window_manager": []};
-        this.gnomeMainEventIdsObj = {"layoutManager": []};
-        
         this._initial_population();
+        this._enable_gnome_monitor_events();
         this._enable_settings_events();
         this._enable_gnome_events();
 
         globals.update_stylesheet_and_reload_style(this.extensionInst);
     }
 
-    destroy(full=true, restorePrimaryMonitor=true) {
+    destroy({ full = true, restorePrimaryMonitor = true } = {}) {
         //log(`renderer => destroy(${full}, ${restorePrimaryMonitor})`);
 
+        // clear all promises from the delay function
         for (let [timerId, resolve] of this.delayFuncPromises) {
             clearTimeout(timerId);
             resolve();
         }
         this.delayFuncPromises.clear();
 
-        this.topbars.destroy();
-        this.topbars = null;
-        this.workspaceButtons.destroy();
-        this.workspaceButtons = null;
+        // clear all GNOME events
+        for (let componentName in this.gnomeEventIdsObj) {
+            let componentObj = this.gnomeEventIdsObj[componentName]["component"];
+            for (let propName in this.gnomeEventIdsObj[componentName]["props"]) {
+                let propObj = componentObj[propName];
+                for (let eventId of this.gnomeEventIdsObj[componentName]["props"][propName]) {
+                    propObj.disconnect(eventId);
+                }
+            }
+        }
+        this.gnomeEventIdsObj = null;
 
-        this.extensionInst.extSettings.reset_events();
-        this.extensionInst.mutterSettings.reset_events();
+
+        if (this.numMonitors > 0) {
+            this.extensionInst.mutterSettings.reset_events();
+
+            this.topbars.destroy();
+            this.topbars = null;
+
+            this.workspaceButtons.destroy();
+            this.workspaceButtons = null;
+
+            // for the workspaces that remain, we wanna clean up the window added event
+            for (let wsIndex=0; wsIndex<global.workspace_manager.get_n_workspaces(); wsIndex++) {
+                let wsObj = global.workspace_manager.get_workspace_by_index(wsIndex);
+                if (wsObj.hasOwnProperty("_windowAddedEventId")) {
+                    wsObj.disconnect(wsObj._windowAddedEventId);
+                    delete wsObj["_windowAddedEventId"]; // Completely remove property
+                }
+            }
+
+            this.winContRepr = null;
+            this.winIdsMeta = null;
+            this.wssOnlyOnPrimary = null;
+            if (restorePrimaryMonitor) {
+                Main.layoutManager.primaryMonitor = Main.layoutManager.monitors[this.mainMonitorIndex];
+            }
+            this.mainMonitorIndex = null;
+        }
+
+        this.numMonitors = null;
 
         if (full===true) {
-            this._toggle_getWindowList_current_monitor_override(0);
-            this.extensionInst = null;
+            this.extensionInst.extSettings.reset_events();
             this.delayFuncPromises = null;
-        }
-
-        for (let component in this.gnomeMainEventIdsObj) {
-            let componentObj = Main[component];
-            let eventIdsArr = this.gnomeMainEventIdsObj[component];
-            for (let eventId of eventIdsArr) {
-                componentObj.disconnect(eventId);
-            }
-        }
-        this.gnomeMainEventIdsObj = null;
-
-        for (let component in this.gnomeGlobalEventIdsObj) {
-            let componentObj = global[component];
-            let eventIdsArr = this.gnomeGlobalEventIdsObj[component];
-            for (let eventId of eventIdsArr) {
-                componentObj.disconnect(eventId);
-            }
-        }
-        this.gnomeGlobalEventIdsObj = null;
-        
-        // for the workspaces that remain, we wanna clean up the window added event
-        for (let wsIndex=0; wsIndex<global.workspace_manager.get_n_workspaces(); wsIndex++) {
-            let wsObj = global.workspace_manager.get_workspace_by_index(wsIndex);
-            if (wsObj.hasOwnProperty("_windowAddedEventId")) {
-                //log("ws with window added event found and removed");
-                wsObj.disconnect(wsObj._windowAddedEventId);
-                delete wsObj["_windowAddedEventId"]; // Completely remove property
-            }
-        }
-
-        this.winIdsContRepr = null;
-        this.numMonitors = null;
-        this.wssOnlyOnPrimary = null;
-        if (restorePrimaryMonitor) {
-            Main.layoutManager.primaryMonitor = Main.layoutManager.monitors[this.mainMonitorIndex];
-        }
-        this.mainMonitorIndex = null;
-    }
-
-    _toggle_getWindowList_current_monitor_override(state) {
-        if (state === 1 && this.extensionInst.extSettings.get("window-switcher-popup-show-windows-from-all-monitors") === false) {
-            let originalGetWindowListFunc = this.extensionInst.originalGetWindowListFunc;
-            AltTab.WindowSwitcherPopup.prototype._getWindowList = function() {
-                const monitor = global.display.get_current_monitor();
-                const windows = originalGetWindowListFunc.call(this).filter(w => w.get_monitor() === monitor);
-                //log("Filtered windows:", windows.map(w => w.get_title()));
-                return windows;
-            };
-        }
-        else {
-            AltTab.WindowSwitcherPopup.prototype._getWindowList = this.extensionInst.originalGetWindowListFunc;
+            this.extensionInst = null;
         }
     }
 
@@ -149,33 +108,32 @@ export default class Renderer {
     _initial_population() {
         //log("initial population");
 
-        // Monitors and creation of base elements
-        for (let monitorIndex = 0; monitorIndex < this.numMonitors; monitorIndex++) {
-            this.topbars.add_topbar(monitorIndex); // this causes some error without trace
-            this.winIdsContRepr.push([]);
+        for (let monitorIndex=0; monitorIndex<this.numMonitors; monitorIndex++) {
+            this.winContRepr.push([]);
+
+            this.topbars.add_topbar(monitorIndex);
             let newWsBtnsContainer = this.workspaceButtons.add_container();
-            this.topbars.append_workspace_buttons(monitorIndex, newWsBtnsContainer);
-        }
+            this.topbars.append_workspace_buttons(monitorIndex, newWsBtnsContainer)
 
-        // Windows
-        for (let wsIndex = 0; wsIndex < global.workspace_manager.get_n_workspaces(); wsIndex++) {
-            let windowsPerMonitorArr = this._get_ws_windows_by_monitor(wsIndex); // [m1[id,id,id], m2[]] (wsIndex=x)
-            //log("windowsPerMonitorArr");
-            //log(windowsPerMonitorArr);
+            for (let wsIndex = 0; wsIndex < global.workspace_manager.get_n_workspaces(); wsIndex++) {
+                if (this.wssOnlyOnPrimary && monitorIndex !== this.mainMonitorIndex && wsIndex > 0) {
+                    continue;
+                }
+                
+                this.winContRepr[monitorIndex].push([]);
 
-            for (let monitorIndex=0; monitorIndex < this.numMonitors; monitorIndex++) {
-                if (windowsPerMonitorArr[monitorIndex] === null) continue;
-                this.winIdsContRepr[monitorIndex].push([]);
                 this.workspaceButtons.add_ws_btn(monitorIndex, wsIndex);
 
-                for (let windowObj of windowsPerMonitorArr[monitorIndex]) {
-                    let windowId = windowObj.get_id();
-                    this.winIdsContRepr[monitorIndex][wsIndex].push(windowId);
+                let workspaceObj = global.workspace_manager.get_workspace_by_index(wsIndex);
+                let windowsObjs = global.display.get_tab_list(Meta.TabList.NORMAL, workspaceObj).filter(win => win.get_monitor() === monitorIndex);
+                for (let windowObj of windowsObjs) {
+                    this.winContRepr[monitorIndex][wsIndex].push(windowObj);
+                    this.winIdsMeta[windowObj.get_id()] = {"monitorIndex":monitorIndex, "wsIndex":wsIndex};
                     this.workspaceButtons.add_window_icon("r", windowObj, monitorIndex, wsIndex); // windows list is already in the right order
                 }
-            }
 
-            this._add_window_added_event_to_workspace(wsIndex);
+                this._add_window_added_event_to_workspace(wsIndex);
+            }
         }
 
         this.workspaceButtons.update_active_workspace();
@@ -187,155 +145,155 @@ export default class Renderer {
         let id;
 
         id = this.extensionInst.mutterSettings.realTimeObj.connect('changed::workspaces-only-on-primary', async () => {
-            this.destroy(false);
+            this.destroy({ full: false, restorePrimaryMonitor: true });
             await this.delay(1000);
             this._init();
         });
         this.extensionInst.mutterSettings.add_event_id(id);
 
         id = this.extensionInst.mutterSettings.realTimeObj.connect('changed::dynamic-workspaces', async () => {
-            this.destroy(false);
+            this.destroy({ full: false, restorePrimaryMonitor: true });
             await this.delay(1000);
             this._init();
         });
         this.extensionInst.mutterSettings.add_event_id(id);
     }
 
-    _enable_gnome_events() {
-        this.gnomeMainEventIdsObj["layoutManager"].push(Main.layoutManager.connect('monitors-changed', async () => {
+    // Seperate so that if there are no monitors, we only enable this one. Once a monitor is connected the extension will reload everything properly
+    _enable_gnome_monitor_events() {
+        this.gnomeEventIdsObj["main"]["props"]["layoutManager"].push(Main.layoutManager.connect('monitors-changed', async () => {
             //log("monitors-changed");
-            this.destroy(false, false); // don't wanna change back to the old (saved) primary. When monitors are changed the primary monitor (if changed) is reassigned on its own
+            this.destroy({ full: false, restorePrimaryMonitor: false }); // When monitors are changed the primary monitor (if changed) is reassigned on its own
             await this.delay(1000);
             this._init();
         }));
+    }
 
-        this.gnomeGlobalEventIdsObj["workspace_manager"].push(global.workspace_manager.connect("active-workspace-changed", () => {
+
+    _enable_gnome_events() {
+        this.gnomeEventIdsObj["global"]["props"]["workspace_manager"].push(global.workspace_manager.connect("active-workspace-changed", () => {
             //log("active-workspace-changed");
             if (this.wssOnlyOnPrimary) {
                 // fixes a bug where when workspaces is only on primary and workspace is switched while the non-primary monitor is focused, the workspace switched to has the window from the pvevious workspace (on the main monitor)
-                // this happens exactly because when the other monitor is focused this extension overwrites Main.layoutManager.primaryMonitor - so we just need to restore it
                 Main.layoutManager.primaryMonitor = Main.layoutManager.monitors[this.mainMonitorIndex];
             }
             this.workspaceButtons.update_active_workspace();
         }));
 
-        this.gnomeGlobalEventIdsObj["workspace_manager"].push(global.workspace_manager.connect("workspace-added", (wm, wsIndex) => {
+        this.gnomeEventIdsObj["global"]["props"]["workspace_manager"].push(global.workspace_manager.connect("workspace-added", (wm, wsIndex) => {
             //log("ws added");
             // if workspaces is only on primary, it can only be added to the main monitor, otherwise, all monitors
             if (this.wssOnlyOnPrimary) {
-                this.winIdsContRepr[this.mainMonitorIndex].splice(wsIndex, 0, []);
+                this.winContRepr[this.mainMonitorIndex].splice(wsIndex, 0, []);
                 this.workspaceButtons.add_ws_btn(this.mainMonitorIndex, wsIndex);
             }
             else {
                 for (let monitorIndex=0; monitorIndex<this.numMonitors; monitorIndex++) {
-                    this.winIdsContRepr[monitorIndex].splice(wsIndex, 0, []);
+                    this.winContRepr[monitorIndex].splice(wsIndex, 0, []);
                     this.workspaceButtons.add_ws_btn(monitorIndex, wsIndex);
                 }
             }
             this._add_window_added_event_to_workspace(wsIndex);
         }));
 
-        this.gnomeGlobalEventIdsObj["workspace_manager"].push(global.workspace_manager.connect("workspace-removed", (wm, wsIndex) => {
+        this.gnomeEventIdsObj["global"]["props"]["workspace_manager"].push(global.workspace_manager.connect("workspace-removed", (wm, wsIndex) => {
             //log("ws removed");
             if (this.wssOnlyOnPrimary) {
-                this.winIdsContRepr[this.mainMonitorIndex].splice(wsIndex, 1);
+                this.winContRepr[this.mainMonitorIndex].splice(wsIndex, 1);
                 this.workspaceButtons.rm_ws_btn(this.mainMonitorIndex, wsIndex);
             }
             else {
                 for (let monitorIndex=0; monitorIndex<this.numMonitors; monitorIndex++) {
-                    this.winIdsContRepr[monitorIndex].splice(wsIndex, 1);
+                    this.winContRepr[monitorIndex].splice(wsIndex, 1);
                     this.workspaceButtons.rm_ws_btn(monitorIndex, wsIndex);
                 }
             }
             this.workspaceButtons.update_active_workspace();
         }));
         
-        this.gnomeGlobalEventIdsObj["workspace_manager"].push(global.workspace_manager.connect("workspaces-reordered", () => {
+        this.gnomeEventIdsObj["global"]["props"]["workspace_manager"].push(global.workspace_manager.connect("workspaces-reordered", () => {
             //log("workspaces-reordered");
-            this.destroy(false, false);
+            this.destroy({ full: false, restorePrimaryMonitor: false });
             this._init();
         }));
 
 
-        this.gnomeGlobalEventIdsObj["display"].push(global.display.connect('window-created', (display, newWindowObj) => {
+        this.gnomeEventIdsObj["global"]["props"]["display"].push(global.display.connect('window-created', async (display, newWindowObj) => {
             //log("window-created");
-
-            let actor = newWindowObj.get_compositor_private();
-            if (!actor) return;
-            let actorFirstFrameEventId;
-            let unmanagedEventId;
-
-            let cleanup_func = () => {
-                if (actorFirstFrameEventId) {
-                    actor.disconnect(actorFirstFrameEventId);
-                    actorFirstFrameEventId = undefined;
-                }
-                if (unmanagedEventId) {
+            let wasClosed = false;
+            let unmanagedEventId = newWindowObj.connect('unmanaged', () => {wasClosed = true;});
+            
+            let outOfTime = true;
+            for (let i=0; i<=5000; i+=50) {
+                if (wasClosed || this.extensionInst === null) {
                     newWindowObj.disconnect(unmanagedEventId);
-                    unmanagedEventId = undefined;
+                    return;
                 }
-            };
+                if (newWindowObj.get_wm_class() !== null) break;
+                else await this.delay(50);
+            }
 
-            unmanagedEventId = newWindowObj.connect('unmanaged', cleanup_func);
+            newWindowObj.disconnect(unmanagedEventId);
 
-            actorFirstFrameEventId = actor.connect('first-frame', () => {
-                //log("window-created - first-frame");
-                cleanup_func();
-                let newWindowId = newWindowObj.get_id();
-                let newWindowMonitorIndex = newWindowObj.get_monitor();
-                let newWindowWsIndex = newWindowObj.get_workspace().index();
+            if (newWindowObj.get_window_type() !== Meta.WindowType.NORMAL || newWindowObj.is_skip_taskbar() || newWindowObj.is_override_redirect()) {
+                return;
+            }
 
-                for (let windowObj of global.display.get_tab_list(Meta.TabList.NORMAL, global.workspace_manager.get_workspace_by_index(newWindowWsIndex))) {
-                    if (windowObj.get_id() === newWindowId) {
-                        if (this.wssOnlyOnPrimary && newWindowMonitorIndex !== this.mainMonitorIndex) newWindowWsIndex = 0;
-                        this.winIdsContRepr[newWindowMonitorIndex][newWindowWsIndex].unshift(newWindowId);
-                        this.workspaceButtons.add_window_icon("l", newWindowObj, newWindowMonitorIndex, newWindowWsIndex);
-                        break;
-                    }
-                }
-            });
+            if (outOfTime) {
+                this.destroy({ full: false, restorePrimaryMonitor: false });
+                this._init();
+                return;
+            }
+
+            let newWindowId = newWindowObj.get_id();
+            let newWindowMonitorIndex = newWindowObj.get_monitor();
+            let newWindowWsIndex = (this.wssOnlyOnPrimary && newWindowMonitorIndex !== this.mainMonitorIndex) ? 0 : newWindowObj.get_workspace().index();
+
+            this.winContRepr[newWindowMonitorIndex][newWindowWsIndex].unshift(newWindowObj);
+            this.winIdsMeta[newWindowId] = {"monitorIndex":newWindowMonitorIndex, "wsIndex":newWindowWsIndex};
+            this.workspaceButtons.add_window_icon("l", newWindowObj, newWindowMonitorIndex, newWindowWsIndex);
         }));
 
         // a window leaves a monitor if it's a/ closed or b/ moved to another monitor
         // when moved to another monitor, it is possible to also be moved to another workspace, but we don't care about that - we just move it to the monitor
         // note that if the window-added (to workspace) event triggers before this one, it will move it to both the right workspace and monitor, and this function will return because everything matches
-        this.gnomeGlobalEventIdsObj["display"].push(global.display.connect('window-left-monitor', (display, oldMonitorIndex, windowObj) => {
+        this.gnomeEventIdsObj["global"]["props"]["display"].push(global.display.connect('window-left-monitor', (display, oldMonitorIndex, windowObj) => {
             // don't want to check normal here in case a not normal window posing as normal (beore window object fully loading on wayland under xwayland)
             //log("window left monitor");
-
-            let winIdsMeta = this._get_winIdsMeta();
             
             let newMonitorIndex = windowObj.get_monitor(); // if window was closed this returns -1
             let windowId = windowObj.get_id();
-            if (winIdsMeta[windowId] === undefined) {
+            if (this.winIdsMeta[windowId] === undefined) {
                 return;
             }
-            let oldSavedMonitorIndex = winIdsMeta[windowId]["monitorIndex"];
+            let oldSavedMonitorIndex = this.winIdsMeta[windowId]["monitorIndex"];
 
             // if window entered workspace triggers before this event, it has already moved it to the right monitor, so have nothing left to do
             if (oldSavedMonitorIndex === newMonitorIndex) {
                 return;
             }
 
-            let oldWsIndex = winIdsMeta[windowId]["wsIndex"];
-            let oldWindowIndex = this.winIdsContRepr[oldMonitorIndex][oldWsIndex].indexOf(windowId);
+            let oldWsIndex = this.winIdsMeta[windowId]["wsIndex"];
+            let oldWindowIndex = this.winContRepr[oldMonitorIndex][oldWsIndex].indexOf(windowObj);
 
             if (newMonitorIndex < 0) {
                 //log("window closed");
                 this.workspaceButtons.remove_window_icon(oldMonitorIndex, oldWsIndex, oldWindowIndex);
-                this.winIdsContRepr[oldMonitorIndex][oldWsIndex].splice(oldWindowIndex, 1);
+                this.winContRepr[oldMonitorIndex][oldWsIndex].splice(oldWindowIndex, 1);
+                delete this.winIdsMeta[windowId];
             }
             else {
                 //log("window moved to another monitor");
                 let newWsIndex = (this.wssOnlyOnPrimary && newMonitorIndex !== this.mainMonitorIndex) ? 0 : oldWsIndex;
                 let newWindowIndex = 0;
                 this.workspaceButtons.move_window_icon(oldMonitorIndex, oldWsIndex, oldWindowIndex, newMonitorIndex, newWsIndex, newWindowIndex);
-                this.winIdsContRepr[oldMonitorIndex][oldWsIndex].splice(oldWindowIndex, 1);
-                this.winIdsContRepr[newMonitorIndex][newWsIndex].unshift(windowId);
+                this.winContRepr[oldMonitorIndex][oldWsIndex].splice(oldWindowIndex, 1);
+                this.winContRepr[newMonitorIndex][newWsIndex].unshift(windowObj);
+                this.winIdsMeta[windowId] = {"monitorIndex":newMonitorIndex, "wsIndex":newWsIndex};
             }
         }));
 
-        this.gnomeGlobalEventIdsObj["window_manager"].push(global.window_manager.connect("minimize", (wm, actor) => {
+        this.gnomeEventIdsObj["global"]["props"]["window_manager"].push(global.window_manager.connect("minimize", (wm, actor) => {
             //log("minimize");
             let windowObj = actor.get_meta_window();
             let windowId = windowObj.get_id();
@@ -345,20 +303,19 @@ export default class Renderer {
                 wsIndex = 0;
             }
             // ABCD > minimize A > BCDA > minimize B > CDBA (window switcher seperates minimized and most recent minimized go to the front of the minimized windows)
-            let windowsPerMonitorArr = this._get_ws_windows_by_monitor(wsIndex);
-            let firstMinimizedWindowId = windowsPerMonitorArr[monitorIndex]?.find(windowObj => windowObj.minimized && windowObj.get_id() !== windowId)?.get_id();
+            let firstMinimizedWindowObj = this.winContRepr[monitorIndex][wsIndex]?.find(windowObj => windowObj.minimized && windowObj.get_id() !== windowId);
 
-            let oldWindowIndex = this.winIdsContRepr[monitorIndex][wsIndex].indexOf(windowId);
-            this.winIdsContRepr[monitorIndex][wsIndex].splice(oldWindowIndex, 1);
+            let oldWindowIndex = this.winContRepr[monitorIndex][wsIndex].indexOf(windowObj);
+            this.winContRepr[monitorIndex][wsIndex].splice(oldWindowIndex, 1);
 
-            let newWindowIndex = (firstMinimizedWindowId === undefined) ? this.winIdsContRepr[monitorIndex][wsIndex].length : this.winIdsContRepr[monitorIndex][wsIndex].indexOf(firstMinimizedWindowId);
+            let newWindowIndex = (firstMinimizedWindowObj === undefined) ? this.winContRepr[monitorIndex][wsIndex].length : this.winContRepr[monitorIndex][wsIndex].indexOf(firstMinimizedWindowObj);
 
-            this.winIdsContRepr[monitorIndex][wsIndex].splice(newWindowIndex, 0, windowId);
+            this.winContRepr[monitorIndex][wsIndex].splice(newWindowIndex, 0, windowObj);
             this.workspaceButtons.move_window_icon(monitorIndex, wsIndex, oldWindowIndex, monitorIndex, wsIndex, newWindowIndex);
         }));
 
         // Here, we're only concenred about focus changes of EXISTING windows on the SAME MONITOR AND WORKSPACE
-        this.gnomeGlobalEventIdsObj["display"].push(global.display.connect("notify::focus-window", () => {
+        this.gnomeEventIdsObj["global"]["props"]["display"].push(global.display.connect("notify::focus-window", () => {
             //log("focus-changed");
             let newlyFocusedWindowObj = global.display.focus_window;
             if (!newlyFocusedWindowObj) return; // if last window in a workspace (empty workspace) is closed event will fire but there will be no focused window
@@ -366,65 +323,34 @@ export default class Renderer {
             let monitorIndex = newlyFocusedWindowObj.get_monitor();
 
             // this is the only way I found to display AltTab in the current monitor - overriding primaryMonitor
-            // I tried overriding a bunch of functions and classes from AltTab WindowSwitcher and others but nothing worked
-            // This right here is not perfect as the "current monitor" is determined based on window focus (or when workspace buttons are clicked in their class)
-            // so it doesn't follow mouse cursor and you have to click on the monitor to change. I could add a function that tracks the pointer but then performance would take a hit and I don't think it's worth it
             Main.layoutManager.primaryMonitor = Main.layoutManager.monitors[monitorIndex];
 
             let wsIndex = newlyFocusedWindowObj.get_workspace().index();
             if (this.wssOnlyOnPrimary && monitorIndex !== this.mainMonitorIndex) {
                 wsIndex = 0;
             }
-
-            let winIdsMeta = this._get_winIdsMeta();
             
             let windowId = newlyFocusedWindowObj.get_id();
-            if (winIdsMeta[windowId] === undefined) {
+            if (this.winIdsMeta[windowId] === undefined) {
                 return; // newly opened window
             }
 
-            if (winIdsMeta[windowId]["monitorIndex"] !== monitorIndex || winIdsMeta[windowId]["wsIndex"] !== wsIndex) {
+            if (this.winIdsMeta[windowId]["monitorIndex"] !== monitorIndex || this.winIdsMeta[windowId]["wsIndex"] !== wsIndex) {
                 return; // window has moved somewhere else which is reserved for the other handlers
             }
 
-            if (this.winIdsContRepr[monitorIndex][wsIndex][0] === windowId) {
+            if (this.winContRepr[monitorIndex][wsIndex][0] === newlyFocusedWindowObj) {
                 return; // window is already at the front (for example workspace switch, or when another window was moved etc.)
             }
             
-            let oldWindowIndex = this.winIdsContRepr[monitorIndex][wsIndex].indexOf(windowId);
-            this.winIdsContRepr[monitorIndex][wsIndex].splice(oldWindowIndex, 1);
-            this.winIdsContRepr[monitorIndex][wsIndex].unshift(windowId);
+            let oldWindowIndex = this.winContRepr[monitorIndex][wsIndex].indexOf(newlyFocusedWindowObj);
+            this.winContRepr[monitorIndex][wsIndex].splice(oldWindowIndex, 1);
+            this.winContRepr[monitorIndex][wsIndex].unshift(newlyFocusedWindowObj);
             this.workspaceButtons.move_window_icon(monitorIndex, wsIndex, oldWindowIndex, monitorIndex, wsIndex, 0);
         }));
     }
 
     //////////////////////////////////////
-
-    // return array of arrays, each child array containing the windows for that monitor (order of child arrays within main array is same as monitor indexes)
-    _get_ws_windows_by_monitor(wsIndex) {
-        let output = [];
-        for (let monitorIndex=0; monitorIndex<this.numMonitors; monitorIndex++) {
-            // with workspaces only on primary enabled, the same windows (for the non-main monitors will appear in every workspace)
-            // we only want to list them when getting the first workspace (wsIndex=0) as that's the only workspace they have
-            if (this.wssOnlyOnPrimary && monitorIndex !== this.mainMonitorIndex && wsIndex > 0) {
-                output.push(null);
-            }
-            else {
-                output.push([]);
-            }
-        }
-
-        let workspaceObj = global.workspace_manager.get_workspace_by_index(wsIndex);
-
-        for (let windowObj of global.display.get_tab_list(Meta.TabList.NORMAL, workspaceObj)) {
-            let monitorIndex = windowObj.get_monitor();
-            if (output[monitorIndex] !== null) {
-                output[monitorIndex].push(windowObj);
-            }
-        }
-
-        return output;
-    }
 
     // used to detect when window move workspaces
     // if triggered before window-left-monitor, this handler will also move the window the new monitor (and then window-left-monitor won't do anything) 
@@ -435,54 +361,32 @@ export default class Renderer {
             //log("window added to workspace");
 
             let windowId = windowObj.get_id();
-            let winIdsMeta = this._get_winIdsMeta();
 
-            if (winIdsMeta[windowId] === undefined) {
+            if (this.winIdsMeta[windowId] === undefined) {
                 return; // new window opened - handled and properly placed by another event
             }
 
-            let oldMonitorIndex = winIdsMeta[windowId]["monitorIndex"];
+            let oldMonitorIndex = this.winIdsMeta[windowId]["monitorIndex"];
             let newMonitorIndex = windowObj.get_monitor();
-            let oldWsIndex = winIdsMeta[windowId]["wsIndex"];
+            let oldWsIndex = this.winIdsMeta[windowId]["wsIndex"];
             let newWsIndex = (this.wssOnlyOnPrimary && newMonitorIndex !== this.mainMonitorIndex) ? 0 : workspaceObj.index();
             
             if (oldMonitorIndex === newMonitorIndex && oldWsIndex === newWsIndex) {
                 return; // nothing to do
             }
             
-            let oldWindowIndex = this.winIdsContRepr[oldMonitorIndex][oldWsIndex].indexOf(windowId);
+            let oldWindowIndex = this.winContRepr[oldMonitorIndex][oldWsIndex].indexOf(windowObj);
 
             this.workspaceButtons.move_window_icon(oldMonitorIndex, oldWsIndex, oldWindowIndex, newMonitorIndex, newWsIndex, 0);
-            this.winIdsContRepr[oldMonitorIndex][oldWsIndex].splice(oldWindowIndex, 1);
-            this.winIdsContRepr[newMonitorIndex][newWsIndex].unshift(windowId);
+            this.winContRepr[oldMonitorIndex][oldWsIndex].splice(oldWindowIndex, 1);
+            this.winContRepr[newMonitorIndex][newWsIndex].unshift(windowObj);
+            this.winIdsMeta[windowId] = {"monitorIndex":newMonitorIndex, "wsIndex":newWsIndex};
         });
     }
 
-    // returns the reverse of this.winIdsContRepr: {winId: {"monitorIndex":0, "wsIndex":1}, ...}
-    _get_winIdsMeta() {
-        let winIdsMeta = {};
-    
-        // Loop through all monitors
-        for (let monitorIndex = 0; monitorIndex < this.winIdsContRepr.length; monitorIndex++) {
-            let monitorWorkspaces = this.winIdsContRepr[monitorIndex];
-    
-            // Loop through all workspaces for the current monitor
-            for (let wsIndex = 0; wsIndex < monitorWorkspaces.length; wsIndex++) {
-                let workspaceWindows = monitorWorkspaces[wsIndex];
-    
-                // Loop through all windows in the workspace
-                for (let windowId of workspaceWindows) {
-                    winIdsMeta[windowId] = {"monitorIndex":monitorIndex, "wsIndex":wsIndex};
-                }
-            }
-        }
-    
-        return winIdsMeta;
-    }
-
     _debug_log_structures() {
-        log("winIdsContRepr");
-        log(this.winIdsContRepr);
+        log("winContRepr");
+        log(this.winContRepr);
         log("workspaceButtons.debug_get_container_representation_array()");
         log(this.workspaceButtons.debug_get_container_representation_array());
     }

@@ -158,10 +158,5 @@
         But anything past the first app will activate the app that was clicked, even on another workspace.
       </description>
     </key>
-    <key type="b" name="window-switcher-popup-show-windows-from-all-monitors">
-      <default>false</default>
-      <summary>When enabled, the window switcher menu will show windows from all monitors.</summary>
-      <description>One of the core functionalities of this extension is to isolate both workspaces and monitors, but someone asked for this feature on github. This is only for the window switcher popup.</description>
-    </key>
   </schema>
 </schemalist>
