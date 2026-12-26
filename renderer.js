@@ -229,13 +229,18 @@ export default class Renderer {
                     newWindowObj.disconnect(unmanagedEventId);
                     return;
                 }
-                if (newWindowObj.get_wm_class() !== null) break;
-                else await this.delay(50);
+                if (newWindowObj.get_wm_class() !== null) {
+                    outOfTime = false;
+                    break;
+                }
+                else {
+                    await this.delay(50);
+                }
             }
 
             newWindowObj.disconnect(unmanagedEventId);
 
-            if (newWindowObj.get_window_type() !== Meta.WindowType.NORMAL || newWindowObj.is_skip_taskbar() || newWindowObj.is_override_redirect()) {
+            if (this.extensionInst === null || newWindowObj.get_window_type() !== Meta.WindowType.NORMAL || newWindowObj.is_skip_taskbar() || newWindowObj.is_override_redirect()) {
                 return;
             }
 
